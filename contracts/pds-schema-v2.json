@@ -10,7 +10,8 @@
     "duration_unit": "예상 시간·실제 시간은 모두 정수 '분'. 저장·표시·내보내기 모두 같은 단위.",
     "priority": "1=높음, 2=보통, 3=낮음",
     "delete": "할 일은 deleted_at을 채우는 방식으로 삭제(기록 보존). 회고 집계에서는 제외.",
-    "ids": "bigserial. 내보내기 JSON에서는 문자열."
+    "ids": "bigserial. 내보내기 JSON에서는 문자열.",
+    "execution_day": "실행 기록의 날짜는 started_at을 Asia/Seoul 날짜로 바꾼 값"
   },
   "tables": {
     "plans": {
@@ -65,7 +66,10 @@
         "completed_at": "timestamptz",
         "cancelled_at": "timestamptz null (완료 취소 시 채움)"
       },
-      "constraints": ["unique(idempotency_key)", "partial unique(task_id) where cancelled_at is null → 할 일당 활성 완료 기록 1건"]
+      "constraints": [
+        "unique(idempotency_key)",
+        "partial unique(task_id) where cancelled_at is null → 할 일당 활성 완료 기록 1건"
+      ]
     },
     "executions": {
       "purpose": "실행 기록(Do). 계획·할 일 값을 덮어쓰지 않는 별도 기록.",
@@ -89,6 +93,18 @@
         "snapshot": "jsonb {today, metrics}",
         "created_at": "timestamptz"
       }
+    },
+    "day_retros": {
+      "purpose": "날짜별 회고 메모(See). 날짜 칸에서 입력하고 다시 열어 수정한다.",
+      "columns": {
+        "retro_date": "date PK (한국 날짜)",
+        "good": "text 잘된 점",
+        "bad": "text 아쉬운 점",
+        "next_action": "text 다음에 바꿀 점",
+        "version": "integer, 저장할 때마다 +1",
+        "created_at": "timestamptz",
+        "updated_at": "timestamptz"
+      }
     }
   },
   "relations": [
@@ -97,7 +113,8 @@
     "tasks 1 ─ N executions",
     "tasks 1 ─ N task_completions (활성 1건)",
     "plans 1 ─ N retros",
-    "retros 1 ─ N plans (applied_retro_id: 개선점이 다음 계획에 반영)"
+    "retros 1 ─ N plans (applied_retro_id: 개선점이 다음 계획에 반영)",
+    "day_retros: 날짜 기준. 그날 마감인 tasks와 그 executions로 같은 회고 계산식을 적용해 집계"
   ],
   "retro_formulas": {
     "planned": "삭제되지 않은 할 일 수",

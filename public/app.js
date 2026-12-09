@@ -2,7 +2,9 @@
 // 보안 규칙: 사용자가 입력한 값은 항상 textContent / value로만 넣는다(innerHTML 사용 금지 → 스크립트가 실행되지 않음).
 'use strict';
 
-const $app = document.getElementById('app');
+const $appEl = document.getElementById('app');
+// null·false 값은 화면에 넣지 않는다("null" 글자가 보이는 것 방지).
+const $app = { replaceChildren: (...xs) => $appEl.replaceChildren(...xs.flat().filter(x => x !== null && x !== undefined && x !== false)) };
 const TZ = 'Asia/Seoul';
 
 // ── 작은 도우미 ────────────────────────────────────────
@@ -93,7 +95,9 @@ async function render() {
     if (parts[0] === 'plan' && parts[1]) await renderPlan(parts[1], q);
     else if (parts[0] === 'retro' && parts[1]) await renderRetro(parts[1], parts[2]);
     else if (parts[0] === 'task' && parts[1]) await renderTask(parts[1]);
-    else await renderHome(q);
+    else if (parts[0] === 'day' && parts[1]) await renderDay(parts[1], parts[2]);
+    else if (parts[0] === 'plans') await renderHome(q);
+    else await renderCalendar(parts[0] === 'cal' ? parts[1] : null, q);
   } catch (e) {
     $app.replaceChildren(msg('error', e.message), el('p', {}, el('a', { href: '#/' }, '처음으로')));
   }
@@ -130,7 +134,7 @@ async function renderHome(q) {
     location.hash = `#/plan/${p.id}`;
   }));
 
-  $app.replaceChildren(el('h1', {}, '계획'), list, form);
+  $app.replaceChildren(el('h1', {}, '계획 목록'), list, form);
   if (applyId) form.scrollIntoView();
 }
 
@@ -247,6 +251,19 @@ function completeButton(t, after) {
 }
 function alertBox(near, s) { near.after(msg('error', s)); }
 
+// 앞으로 할(아직 하지 않은) 일은 바로 지우고, 지난 일·완료한 일은 회고 숫자가 바뀐다는 점을 한 번 더 알린다.
+function deleteButton(t, after) {
+  return el('button', { type: 'button', class: 'danger', 'data-action': 'delete', onclick: async () => {
+    const past = t.due_date && t.due_date < todayKST();
+    const warn = t.status === 'done' || past
+      ? `"${t.title}"은(는) ${t.status === 'done' ? '이미 완료한' : '마감일이 지난'} 일입니다.\n삭제하면 회고의 계획·완료·지연 수에서 빠집니다. 그래도 삭제할까요?`
+      : `아직 하지 않은 "${t.title}" 할 일을 삭제할까요?`;
+    if (!confirm(warn)) return;
+    await api('DELETE', `/api/tasks/${t.id}`); await after();
+  } }, '삭제');
+}
+const todayKST = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+
 function taskRow(t, focus) {
   const reload = () => render();
   const actions = el('div', { class: 'row-actions' },
@@ -254,10 +271,7 @@ function taskRow(t, focus) {
       ? el('button', { type: 'button', onclick: async () => { await api('POST', `/api/tasks/${t.id}/reopen`); reload(); } }, '완료 취소')
       : completeButton(t, reload),
     el('a', { href: `#/task/${t.id}` }, '실행 기록·수정'),
-    el('button', { type: 'button', class: 'danger', onclick: async () => {
-      if (!confirm(`"${t.title}" 할 일을 삭제할까요? (회고 집계에서 빠집니다)`)) return;
-      await api('DELETE', `/api/tasks/${t.id}`); reload();
-    } }, '삭제'));
+    deleteButton(t, reload));
   return el('tr', { id: `task-${t.id}`, class: [t.status === 'done' ? 'done-row' : '', String(t.id) === focus ? 'highlight' : ''].join(' ') },
     el('td', {}, t.id),
     el('td', {}, el('span', { class: 'title' }, t.title), t.note ? el('div', { class: 'muted' }, t.note) : null),
@@ -294,7 +308,8 @@ async function renderTask(id) {
 
   const total = execs.reduce((s, e) => s + e.actual_minutes, 0);
   $app.replaceChildren(
-    el('p', {}, el('a', { href: `#/plan/${t.plan_id}?focus=${t.id}` }, '← 계획으로')),
+    el('p', {}, el('a', { href: `#/plan/${t.plan_id}?focus=${t.id}` }, '← 계획으로'),
+      t.due_date ? [' · ', el('a', { href: `#/day/${t.due_date}` }, `← ${t.due_date} 날짜로`)] : null),
     el('h1', {}, `할 일 #${t.id}: `, text(t.title)),
     el('p', {}, `상태: ${t.status === 'done' ? '완료' : '진행 중'} · 마감일 ${t.due_date || '-'} · 우선순위 ${priLabel(t.priority)} · 예상 ${fmtMin(t.estimated_minutes)} · 실제 합계 ${fmtMin(total)}`),
     el('h2', {}, `실행 기록 (${execs.length}개)`),
@@ -380,6 +395,199 @@ function evidenceFor(key, m, taskById, executions, execsOf) {
   }
   const label = (METRICS.find(x => x[0] === key) || [])[1] || key;
   return el('section', { class: 'card', id: 'evidence' }, el('h3', {}, `「${label}」의 근거`), body);
+}
+
+// ── 달력 (첫 화면) ─────────────────────────────────────
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const weekday = ymd => new Date(ymd + 'T00:00:00Z').getUTCDay();
+const statusClass = (t, today) => t.status === 'done' ? 'st-done' : (t.due_date && t.due_date < today ? 'st-late' : 'st-open');
+const monthShift = (ym, n) => { const d = new Date(ym + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); };
+
+async function renderCalendar(month, q) {
+  const today = todayKST();
+  const ym = /^\d{4}-\d{2}$/.test(month || '') ? month : today.slice(0, 7);
+  const first = `${ym}-01`;
+  const prevMonth = monthShift(ym, -1);
+  const nextMonth = monthShift(ym, 1);
+  const lastDay = addDays(`${nextMonth}-01`, -1);
+  const gridStart = addDays(first, -weekday(first));
+  const gridEnd = addDays(lastDay, 6 - weekday(lastDay));
+  const c = await api('GET', `/api/calendar?from=${gridStart}&to=${gridEnd}`);
+
+  const byDay = new Map();
+  for (const t of c.tasks) { if (!byDay.has(t.due_date)) byDay.set(t.due_date, []); byDay.get(t.due_date).push(t); }
+  const execBy = new Map(c.execDays.map(x => [x.day, x]));
+  const retroBy = new Set(c.dayRetros.map(x => x.retro_date));
+
+  const cells = [];
+  for (let d = gridStart; d <= gridEnd; d = addDays(d, 1)) {
+    const tasks = byDay.get(d) || [];
+    const ex = execBy.get(d);
+    const inPlan = c.plans.some(p => p.period_start <= d && d <= p.period_end);
+    cells.push(el('a', { href: `#/day/${d}`, id: `cal-${d}`,
+      class: ['cal-cell', d.slice(0, 7) !== ym ? 'other-month' : '', d === today ? 'today' : '', inPlan ? 'in-plan' : '', weekday(d) === 0 ? 'sun' : '', weekday(d) === 6 ? 'sat' : ''].join(' ') },
+      el('span', { class: 'cal-date' }, Number(d.slice(8))),
+      tasks.slice(0, 4).map(t => el('span', { class: `cal-task ${statusClass(t, today)}` }, t.status === 'done' ? '✓ ' : '', text(t.title))),
+      tasks.length > 4 ? el('span', { class: 'muted' }, `+${tasks.length - 4}개`) : null,
+      (ex || retroBy.has(d)) ? el('span', { class: 'cal-meta' }, ex ? `기록 ${ex.count}` : '', ex && retroBy.has(d) ? ' · ' : '', retroBy.has(d) ? '회고 ✎' : '') : null));
+  }
+
+  const planChips = c.plans.length
+    ? el('p', {}, '이 달의 계획: ', c.plans.map(p => el('a', { class: 'chip', href: `#/plan/${p.id}` }, text(p.title), ` (${p.period_start.slice(5)}~${p.period_end.slice(5)})`)))
+    : el('p', { class: 'muted' }, '이 달에 걸친 계획이 없습니다. 아래 "새 계획 등록"에서 먼저 계획을 만들어 주세요.');
+
+  const undated = c.undated.length
+    ? el('section', { class: 'card' }, el('h3', {}, '마감일 없는 할 일'),
+        el('ul', {}, c.undated.map(t => el('li', {}, el('a', { href: `#/task/${t.id}` }, text(t.title)), el('span', { class: 'muted' }, ` · ${t.plan_title}`)))))
+    : null;
+
+  const newPlan = await planCreateForm(q.get('apply') || '');
+  $app.replaceChildren(
+    el('div', { class: 'cal-head' },
+      el('a', { href: `#/cal/${prevMonth}`, class: 'btn' }, '◀ 이전 달'),
+      el('h1', {}, `${ym.slice(0, 4)}년 ${Number(ym.slice(5))}월`),
+      el('a', { href: `#/cal/${nextMonth}`, class: 'btn' }, '다음 달 ▶'),
+      el('a', { href: `#/cal/${today.slice(0, 7)}`, class: 'btn' }, '오늘')),
+    planChips,
+    el('p', { class: 'muted' }, '날짜 칸을 누르면 그날의 할 일 추가·완료·삭제, 실행 기록, 회고를 입력하고 고칠 수 있습니다. ',
+      el('span', { class: 'cal-task st-open' }, '할 예정'), ' ', el('span', { class: 'cal-task st-done' }, '✓ 완료'), ' ', el('span', { class: 'cal-task st-late' }, '마감 지남')),
+    el('div', { class: 'cal-grid' }, WD.map((w, i) => el('div', { class: `cal-wd ${i === 0 ? 'sun' : ''} ${i === 6 ? 'sat' : ''}` }, w)), cells),
+    undated,
+    el('details', { open: !c.plans.length || !!q.get('apply'), id: 'new-plan-box' }, el('summary', {}, '새 계획 등록'), newPlan));
+  if (q.get('apply')) document.getElementById('new-plan-box')?.scrollIntoView();
+}
+
+async function planCreateForm(applyId) {
+  const retros = await api('GET', '/api/retros');
+  const form = el('form', { class: 'card', id: 'new-plan' },
+    planFields({}),
+    field('반영할 개선점', el('select', { name: 'applied_retro_id' },
+      el('option', { value: '' }, '(없음)'),
+      retros.map(r => el('option', { value: r.id, selected: String(r.id) === String(applyId) }, `#${r.id} ${r.plan_title}: ${r.improvement}`)))),
+    el('button', { class: 'primary', type: 'submit' }, '계획 저장'));
+  form.addEventListener('submit', withErrors(form, async d => {
+    const p = await api('POST', '/api/plans', planBody(d, { applied_retro_id: d.applied_retro_id || null }));
+    location.hash = `#/plan/${p.id}`;
+  }));
+  return form;
+}
+
+// ── 날짜 화면: 할 일 · 실행 기록 · 그날의 회고 ──────────
+async function renderDay(day, metricKey) {
+  const d = await api('GET', `/api/days/${encodeURIComponent(day)}`);
+  const date = d.date;
+  const reload = () => render();
+  const label = `${Number(date.slice(5, 7))}월 ${Number(date.slice(8))}일 (${WD[weekday(date)]})`;
+  const isPast = date < d.today;
+
+  const taskList = d.tasks.length
+    ? el('table', { id: 'day-tasks' },
+        el('thead', {}, el('tr', {}, ['할 일', '계획', '우선순위', '태그', '예상', '상태', ''].map(h => el('th', {}, h)))),
+        el('tbody', {}, d.tasks.map(t => el('tr', { id: `task-${t.id}`, class: t.status === 'done' ? 'done-row' : '' },
+          el('td', {}, el('span', { class: 'title' }, t.title), t.note ? el('div', { class: 'muted' }, t.note) : null),
+          el('td', {}, el('a', { href: `#/plan/${t.plan_id}?focus=${t.id}` }, t.plan_title)),
+          el('td', {}, priLabel(t.priority)),
+          el('td', {}, (t.tags || []).map(g => el('span', { class: 'tag' }, g))),
+          el('td', {}, fmtMin(t.estimated_minutes)),
+          el('td', {}, t.status === 'done' ? '완료' : (isPast ? '마감 지남' : '할 예정')),
+          el('td', {}, el('div', { class: 'row-actions' },
+            t.status === 'done'
+              ? el('button', { type: 'button', onclick: async () => { await api('POST', `/api/tasks/${t.id}/reopen`); reload(); } }, '완료 취소')
+              : completeButton(t, reload),
+            el('a', { href: `#/task/${t.id}` }, '수정·기록 보기'),
+            deleteButton(t, reload)))))))
+    : el('p', { class: 'muted' }, '이 날짜에 마감인 할 일이 없습니다.');
+
+  const defaultPlan = d.plans[0]?.id;
+  let addForm;
+  if (d.allPlans.length) {
+    addForm = el('form', { class: 'card', id: 'day-new-task' }, el('h3', {}, `${label}에 할 일 추가`),
+      field('계획', el('select', { name: 'plan_id', required: true }, d.allPlans.map(p =>
+        el('option', { value: p.id, selected: String(p.id) === String(defaultPlan) }, `${p.title} (${p.period_start.slice(5)}~${p.period_end.slice(5)})`)))),
+      field('할 일', el('input', { type: 'text', name: 'title', required: true, maxLength: 200 })),
+      field('메모', el('input', { type: 'text', name: 'note', maxLength: 2000 })),
+      field('우선순위', priSelect('priority', 2)),
+      field('태그 (쉼표로 구분)', el('input', { type: 'text', name: 'tags' })),
+      field('예상 시간(분)', el('input', { type: 'number', name: 'estimated_minutes', required: true, min: 0, step: 1 })),
+      el('button', { class: 'primary', type: 'submit' }, '할 일 저장'));
+    addForm.addEventListener('submit', withErrors(addForm, async x => {
+      await api('POST', `/api/plans/${x.plan_id}/tasks`, taskBody({ ...x, due_date: date }));
+      await render();
+    }));
+  } else {
+    addForm = el('p', {}, '먼저 ', el('a', { href: '#/' }, '달력 아래 "새 계획 등록"'), '에서 계획을 만들어 주세요.');
+  }
+
+  let execForm = null;
+  if (d.tasks.length) {
+    execForm = el('form', { class: 'card', id: 'day-new-execution' }, el('h3', {}, '실행 기록 남기기 (한국 시간)'),
+      field('할 일', el('select', { name: 'task_id', required: true }, d.tasks.map(t => el('option', { value: t.id }, t.title)))),
+      field('시작', el('input', { type: 'time', name: 'start', required: true })),
+      field('종료', el('input', { type: 'time', name: 'end', required: true })),
+      field('실제 소요 시간(분)', el('input', { type: 'number', name: 'actual_minutes', min: 0, step: 1, placeholder: '비우면 종료−시작' })),
+      field('막힘 사유', el('input', { type: 'text', name: 'blocker', maxLength: 1000, placeholder: '없으면 비워 두세요' })),
+      field('메모', el('input', { type: 'text', name: 'note', maxLength: 2000 })),
+      el('button', { class: 'primary', type: 'submit' }, '실행 기록 저장'));
+    execForm.addEventListener('submit', withErrors(execForm, async x => {
+      await api('POST', `/api/tasks/${x.task_id}/executions`, {
+        started_at: kstInputToIso(`${date}T${x.start}`), ended_at: kstInputToIso(`${date}T${x.end}`),
+        actual_minutes: x.actual_minutes === '' ? null : Number(x.actual_minutes), blocker: x.blocker, note: x.note });
+      await render();
+    }));
+  }
+  const execList = d.executionsThatDay.length
+    ? el('table', { id: 'day-execs' }, el('thead', {}, el('tr', {}, ['할 일', '시작', '종료', '실제', '막힘 사유', '메모'].map(h => el('th', {}, h)))),
+        el('tbody', {}, d.executionsThatDay.map(e => el('tr', {},
+          el('td', {}, el('a', { href: `#/task/${e.task_id}` }, e.task_title)),
+          el('td', {}, fmtDateTime(e.started_at).slice(-5)), el('td', {}, fmtDateTime(e.ended_at).slice(-5)),
+          el('td', {}, fmtMin(e.actual_minutes)), el('td', {}, e.blocker || '-'), el('td', {}, e.note || '')))))
+    : el('p', { class: 'muted' }, '이 날짜에 시작한 실행 기록이 없습니다.');
+
+  const m = d.metrics;
+  const cards = el('div', { class: 'metrics' }, METRICS.map(([k, name, desc, val]) =>
+    el('a', { class: `metric ${k === metricKey ? 'active' : ''}`, href: `#/day/${date}/${k}`, id: `metric-${k}` },
+      el('span', { class: 'muted' }, name), el('span', { class: 'num' }, val(m)), el('span', { class: 'muted' }, desc))));
+  const taskById = new Map(d.tasks.map(t => [String(t.id), t]));
+  const execsOf = id => d.executionsOfTasks.filter(e => String(e.task_id) === String(id));
+  const evidence = metricKey ? evidenceFor(metricKey, m, taskById, d.executionsOfTasks, execsOf)
+    : el('p', { class: 'muted' }, '숫자를 누르면 그 값을 만든 기록이 나옵니다.');
+
+  const r = d.retro || {};
+  const retroForm = el('form', { class: 'card', id: 'day-retro' },
+    el('h3', {}, d.retro ? `회고 수정 (저장 ${r.version}회, 마지막 ${fmtDateTime(r.updated_at)})` : '회고 쓰기'),
+    field('잘된 점', el('textarea', { name: 'good', maxLength: 2000, value: r.good || '' })),
+    field('아쉬운 점', el('textarea', { name: 'bad', maxLength: 2000, value: r.bad || '' })),
+    field('다음에 바꿀 점', el('textarea', { name: 'next_action', maxLength: 2000, value: r.next_action || '' })),
+    el('button', { class: 'primary', type: 'submit' }, d.retro ? '회고 수정 저장' : '회고 저장'));
+  retroForm.addEventListener('submit', withErrors(retroForm, async x => {
+    await api('PUT', `/api/days/${date}/retro`, x);
+    await render();
+  }));
+
+  let imp = null;
+  if (d.plans.length) {
+    const p = d.plans[0];
+    imp = el('form', { class: 'card', id: 'day-improvement' }, el('h3', {}, '개선점 한 줄 → 다음 계획에 반영 (계획: ', text(p.title), ')'),
+      d.improvements.length ? el('ul', {}, d.improvements.map(x => el('li', {}, `#${x.id} `, text(x.improvement), ' ',
+        el('a', { href: `#/?apply=${x.id}` }, '→ 이 개선점으로 다음 계획 만들기')))) : null,
+      field('개선점', el('input', { type: 'text', name: 'improvement', required: true, maxLength: 300 })),
+      el('button', { type: 'submit' }, '개선점 저장'), ' ', el('a', { href: `#/retro/${p.id}` }, '계획 전체 회고 보기'));
+    imp.addEventListener('submit', withErrors(imp, async x => { await api('POST', `/api/plans/${p.id}/retros`, x); await render(); }));
+  }
+
+  $app.replaceChildren(
+    el('div', { class: 'cal-head' },
+      el('a', { href: `#/day/${addDays(date, -1)}`, class: 'btn' }, '◀ 전날'),
+      el('h1', {}, label, date === d.today ? ' · 오늘' : ''),
+      el('a', { href: `#/day/${addDays(date, 1)}`, class: 'btn' }, '다음날 ▶'),
+      el('a', { href: `#/cal/${date.slice(0, 7)}`, class: 'btn' }, '달력으로')),
+    el('h2', {}, '할 일 (Plan)'), taskList, addForm,
+    el('h2', {}, '실행 기록 (Do)'), execList, execForm,
+    el('h2', {}, '이 날의 회고 (See)'),
+    el('p', { class: 'muted' }, `이 날짜가 마감인 할 일과 그 실행 기록으로 집계합니다. 기준일(오늘, 한국): ${d.today}`),
+    cards, evidence, retroForm, imp);
+  if (metricKey) document.getElementById('evidence')?.scrollIntoView({ block: 'start' });
 }
 
 render();

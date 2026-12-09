@@ -16,7 +16,7 @@ const callQ = (path, query) => handle(db, { method: 'GET', path, query }, { toda
 before(async () => {
   if (skip) return;
   db = new pg.Pool({ connectionString: URL_ });
-  await db.query('drop table if exists retros, executions, task_completions, tasks, plan_revisions, plans cascade');
+  await db.query('drop table if exists day_retros, retros, executions, task_completions, tasks, plan_revisions, plans cascade');
 });
 after(async () => { if (db) await db.end(); });
 
@@ -163,8 +163,32 @@ test('C57 스크립트 문자열은 바꾸지 않고 그대로 저장(표시는 
 test('C36 내보내기 파일 하나에 모든 표가 들어 있다', { skip }, async () => {
   const x = await call('GET', '/api/export');
   assert.match(x.headers['Content-Disposition'], /attachment; filename="pds-diary-export-2026-12-10.json"/);
-  for (const t of ['plans', 'plan_revisions', 'tasks', 'task_completions', 'executions', 'retros']) {
+  for (const t of ['plans', 'plan_revisions', 'tasks', 'task_completions', 'executions', 'retros', 'day_retros']) {
     assert.ok(Array.isArray(x.body.data[t]), t);
   }
   assert.ok(x.body.data.executions.length >= 2);
+});
+
+test('달력: 기간 안의 할 일·실행 기록 수·날짜 회고 표시', { skip }, async () => {
+  const c = (await callQ('/api/calendar', { from: '2026-12-01', to: '2026-12-31' })).body;
+  assert.equal(c.tasks.length, 5);
+  assert.ok(c.tasks.every(t => t.plan_title));
+  const d9 = c.execDays.find(x => x.day === '2026-12-09');
+  assert.equal(d9.count, 2);                 // 18:00 KST, 16:00 KST 두 기록 모두 12/9
+  await assert.rejects(callQ('/api/calendar', { from: '2026-12-01', to: '2027-03-01' }), e => e.status === 400);
+});
+
+test('날짜별 화면: 그날 마감 할 일 집계, 회고 입력 후 수정', { skip }, async () => {
+  const d = (await call('GET', '/api/days/2026-12-10')).body;
+  assert.equal(d.tasks.length, 3);
+  assert.equal(d.metrics.planned.value, 3);
+  assert.equal(d.plans.length, 2);
+  await assert.rejects(call('PUT', '/api/days/2026-12-10/retro', { good: '', bad: '' }), e => e.status === 400);
+  const a = await call('PUT', '/api/days/2026-12-10/retro', { good: '리추얼을 지킴', bad: '', next_action: '' });
+  assert.equal(a.body.version, 1);
+  const b = await call('PUT', '/api/days/2026-12-10/retro', { good: '리추얼을 지킴', bad: '구현이 늦어짐', next_action: '' });
+  assert.equal(b.body.version, 2);
+  assert.equal(b.body.bad, '구현이 늦어짐');
+  const again = (await call('GET', '/api/days/2026-12-10')).body;
+  assert.equal(again.retro.bad, '구현이 늦어짐');
 });

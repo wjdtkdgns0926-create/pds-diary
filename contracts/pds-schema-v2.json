@@ -27,7 +27,8 @@
         "applied_retro_id": "bigint null → retros.id. 이 계획에 반영한 이전 회고의 개선점",
         "version": "integer, 저장할 때마다 +1",
         "created_at": "timestamptz",
-        "updated_at": "timestamptz"
+        "updated_at": "timestamptz",
+        "deleted_at": "timestamptz null. 삭제 시 채움(기록 보존). 시작 전 계획(period_start > 오늘)은 바로 삭제, 시작했거나 지난 계획은 confirm_title이 계획 이름과 같아야 삭제(409). 계획에 속한 할 일도 함께 deleted_at 처리"
       }
     },
     "plan_revisions": {

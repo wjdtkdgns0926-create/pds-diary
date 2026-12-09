@@ -192,3 +192,22 @@ test('날짜별 화면: 그날 마감 할 일 집계, 회고 입력 후 수정',
   const again = (await call('GET', '/api/days/2026-12-10')).body;
   assert.equal(again.retro.bad, '구현이 늦어짐');
 });
+
+test('계획 삭제: 시작 전 계획은 바로, 시작한 계획은 이름 확인 필요', { skip }, async () => {
+  const future = await call('POST', '/api/plans', { ...planBody, title: '다음 주 계획', period_start: '2026-12-14', period_end: '2026-12-18' });
+  const ft = await call('POST', `/api/plans/${future.body.id}/tasks`, { title: '미래 할 일', priority: 2, estimated_minutes: 10 });
+  const d = await call('DELETE', `/api/plans/${future.body.id}`, {});
+  assert.equal(d.body.started, false);
+  assert.equal(d.body.hiddenTasks, 1);
+  await assert.rejects(call('GET', `/api/plans/${future.body.id}`), e => e.status === 404);
+  await assert.rejects(call('GET', `/api/tasks/${ft.body.id}`), e => e.status === 404);
+  assert.ok(!(await call('GET', '/api/plans')).body.some(p => p.id === future.body.id));
+
+  const started = await call('POST', '/api/plans', { ...planBody, title: '진행 중 계획' });
+  await assert.rejects(call('DELETE', `/api/plans/${started.body.id}`, {}), e => e.status === 409);
+  await assert.rejects(call('DELETE', `/api/plans/${started.body.id}`, { confirm_title: '진행중 계획' }), e => e.status === 409);
+  const ok = await call('DELETE', `/api/plans/${started.body.id}`, { confirm_title: '진행 중 계획' });
+  assert.equal(ok.body.started, true);
+  const x = await call('GET', '/api/export');
+  assert.ok(x.body.data.plans.find(p => p.id === started.body.id).deleted_at);
+});

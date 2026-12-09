@@ -4,7 +4,35 @@
 
 const $appEl = document.getElementById('app');
 // null·false 값은 화면에 넣지 않는다("null" 글자가 보이는 것 방지).
-const $app = { replaceChildren: (...xs) => $appEl.replaceChildren(...xs.flat().filter(x => x !== null && x !== undefined && x !== false)) };
+const clean = xs => xs.flat().filter(x => x !== null && x !== undefined && x !== false);
+const $app = { replaceChildren: (...xs) => $appEl.replaceChildren(...clean(xs)) };
+
+// 달력 화면 틀: 왼쪽 달력 + 오른쪽에서 미끄러져 나오는 날짜 패널.
+// 틀은 한 번 만들고 내용만 바꾸므로, 패널이 열린 상태에서 다시 그려도 애니메이션이 반복되지 않는다.
+function calendarShell() {
+  let layout = document.getElementById('layout');
+  if (!layout) {
+    layout = el('div', { id: 'layout', class: 'layout' },
+      el('div', { id: 'cal-pane', class: 'cal-pane' }),
+      el('aside', { id: 'side-panel', class: 'side-panel', 'aria-label': '날짜 패널' }));
+    $appEl.replaceChildren(layout);
+  }
+  return {
+    layout,
+    pane: { replaceChildren: (...xs) => document.getElementById('cal-pane').replaceChildren(...clean(xs)) },
+    panel: { replaceChildren: (...xs) => document.getElementById('side-panel').replaceChildren(...clean(xs)) },
+  };
+}
+function setPanelOpen(open) {
+  const layout = document.getElementById('layout');
+  if (!layout) return;
+  if (open && !layout.classList.contains('open')) {
+    // 닫힌 상태를 한 번 그린 뒤 열어야 미끄러지는 전환이 보인다.
+    requestAnimationFrame(() => requestAnimationFrame(() => layout.classList.add('open')));
+  } else if (!open) {
+    layout.classList.remove('open');
+  }
+}
 const TZ = 'Asia/Seoul';
 
 // ── 작은 도우미 ────────────────────────────────────────
@@ -95,9 +123,9 @@ async function render() {
     if (parts[0] === 'plan' && parts[1]) await renderPlan(parts[1], q);
     else if (parts[0] === 'retro' && parts[1]) await renderRetro(parts[1], parts[2]);
     else if (parts[0] === 'task' && parts[1]) await renderTask(parts[1]);
-    else if (parts[0] === 'day' && parts[1]) await renderDay(parts[1], parts[2]);
+    else if (parts[0] === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(parts[1] || '')) { await renderCalendar(parts[1].slice(0, 7), q, parts[1]); await renderDay(parts[1], parts[2]); }
     else if (parts[0] === 'plans') await renderHome(q);
-    else await renderCalendar(parts[0] === 'cal' ? parts[1] : null, q);
+    else { await renderCalendar(parts[0] === 'cal' ? parts[1] : null, q, null); setPanelOpen(false); }
   } catch (e) {
     $app.replaceChildren(msg('error', e.message), el('p', {}, el('a', { href: '#/' }, '처음으로')));
   }
@@ -404,7 +432,8 @@ const weekday = ymd => new Date(ymd + 'T00:00:00Z').getUTCDay();
 const statusClass = (t, today) => t.status === 'done' ? 'st-done' : (t.due_date && t.due_date < today ? 'st-late' : 'st-open');
 const monthShift = (ym, n) => { const d = new Date(ym + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); };
 
-async function renderCalendar(month, q) {
+async function renderCalendar(month, q, selectedDay) {
+  const shell = calendarShell();
   const today = todayKST();
   const ym = /^\d{4}-\d{2}$/.test(month || '') ? month : today.slice(0, 7);
   const first = `${ym}-01`;
@@ -426,7 +455,7 @@ async function renderCalendar(month, q) {
     const ex = execBy.get(d);
     const inPlan = c.plans.some(p => p.period_start <= d && d <= p.period_end);
     cells.push(el('a', { href: `#/day/${d}`, id: `cal-${d}`,
-      class: ['cal-cell', d.slice(0, 7) !== ym ? 'other-month' : '', d === today ? 'today' : '', inPlan ? 'in-plan' : '', weekday(d) === 0 ? 'sun' : '', weekday(d) === 6 ? 'sat' : ''].join(' ') },
+      class: ['cal-cell', d.slice(0, 7) !== ym ? 'other-month' : '', d === today ? 'today' : '', d === selectedDay ? 'selected' : '', inPlan ? 'in-plan' : '', weekday(d) === 0 ? 'sun' : '', weekday(d) === 6 ? 'sat' : ''].join(' ') },
       el('span', { class: 'cal-date' }, Number(d.slice(8))),
       tasks.slice(0, 4).map(t => el('span', { class: `cal-task ${statusClass(t, today)}` }, t.status === 'done' ? '✓ ' : '', text(t.title))),
       tasks.length > 4 ? el('span', { class: 'muted' }, `+${tasks.length - 4}개`) : null,
@@ -443,7 +472,7 @@ async function renderCalendar(month, q) {
     : null;
 
   const newPlan = await planCreateForm(q.get('apply') || '');
-  $app.replaceChildren(
+  shell.pane.replaceChildren(
     el('div', { class: 'cal-head' },
       el('a', { href: `#/cal/${prevMonth}`, class: 'btn' }, '◀ 이전 달'),
       el('h1', {}, `${ym.slice(0, 4)}년 ${Number(ym.slice(5))}월`),
@@ -476,28 +505,32 @@ async function planCreateForm(applyId) {
 // ── 날짜 화면: 할 일 · 실행 기록 · 그날의 회고 ──────────
 async function renderDay(day, metricKey) {
   const d = await api('GET', `/api/days/${encodeURIComponent(day)}`);
+  const shell = calendarShell();
   const date = d.date;
   const reload = () => render();
   const label = `${Number(date.slice(5, 7))}월 ${Number(date.slice(8))}일 (${WD[weekday(date)]})`;
   const isPast = date < d.today;
 
+  // 좁은 패널에 맞게 할 일은 표 대신 카드 목록으로 보여 준다.
   const taskList = d.tasks.length
-    ? el('table', { id: 'day-tasks' },
-        el('thead', {}, el('tr', {}, ['할 일', '계획', '우선순위', '태그', '예상', '상태', ''].map(h => el('th', {}, h)))),
-        el('tbody', {}, d.tasks.map(t => el('tr', { id: `task-${t.id}`, class: t.status === 'done' ? 'done-row' : '' },
-          el('td', {}, el('span', { class: 'title' }, t.title), t.note ? el('div', { class: 'muted' }, t.note) : null),
-          el('td', {}, el('a', { href: `#/plan/${t.plan_id}?focus=${t.id}` }, t.plan_title)),
-          el('td', {}, priLabel(t.priority)),
-          el('td', {}, (t.tags || []).map(g => el('span', { class: 'tag' }, g))),
-          el('td', {}, fmtMin(t.estimated_minutes)),
-          el('td', {}, t.status === 'done' ? '완료' : (isPast ? '마감 지남' : '할 예정')),
-          el('td', {}, el('div', { class: 'row-actions' },
-            t.status === 'done'
-              ? el('button', { type: 'button', onclick: async () => { await api('POST', `/api/tasks/${t.id}/reopen`); reload(); } }, '완료 취소')
-              : completeButton(t, reload),
-            el('a', { href: `#/task/${t.id}` }, '수정·기록 보기'),
-            deleteButton(t, reload)))))))
-    : el('p', { class: 'muted' }, '이 날짜에 마감인 할 일이 없습니다.');
+    ? el('ul', { class: 'item-list', id: 'day-tasks' }, d.tasks.map(t => el('li', { id: `task-${t.id}`, class: `item ${statusClass(t, d.today)}-item` },
+        el('div', { class: 'item-main' },
+          el('span', { class: `dot ${statusClass(t, d.today)}` }),
+          el('span', { class: 'title' }, t.title),
+          el('span', { class: 'item-status' }, t.status === 'done' ? '완료' : (isPast ? '마감 지남' : '할 예정'))),
+        t.note ? el('div', { class: 'muted' }, t.note) : null,
+        el('div', { class: 'item-meta' },
+          el('a', { href: `#/plan/${t.plan_id}?focus=${t.id}`, class: 'chip' }, t.plan_title),
+          el('span', { class: 'chip' }, `우선 ${priLabel(t.priority)}`),
+          el('span', { class: 'chip' }, `예상 ${fmtMin(t.estimated_minutes)}`),
+          (t.tags || []).map(g => el('span', { class: 'tag' }, g))),
+        el('div', { class: 'row-actions' },
+          t.status === 'done'
+            ? el('button', { type: 'button', onclick: async () => { await api('POST', `/api/tasks/${t.id}/reopen`); reload(); } }, '완료 취소')
+            : completeButton(t, reload),
+          el('a', { href: `#/task/${t.id}`, class: 'btn' }, '수정·기록 보기'),
+          deleteButton(t, reload)))))
+    : el('p', { class: 'empty' }, '이 날짜에 마감인 할 일이 없습니다.');
 
   const defaultPlan = d.plans[0]?.id;
   let addForm;
@@ -537,12 +570,14 @@ async function renderDay(day, metricKey) {
     }));
   }
   const execList = d.executionsThatDay.length
-    ? el('table', { id: 'day-execs' }, el('thead', {}, el('tr', {}, ['할 일', '시작', '종료', '실제', '막힘 사유', '메모'].map(h => el('th', {}, h)))),
-        el('tbody', {}, d.executionsThatDay.map(e => el('tr', {},
-          el('td', {}, el('a', { href: `#/task/${e.task_id}` }, e.task_title)),
-          el('td', {}, fmtDateTime(e.started_at).slice(-5)), el('td', {}, fmtDateTime(e.ended_at).slice(-5)),
-          el('td', {}, fmtMin(e.actual_minutes)), el('td', {}, e.blocker || '-'), el('td', {}, e.note || '')))))
-    : el('p', { class: 'muted' }, '이 날짜에 시작한 실행 기록이 없습니다.');
+    ? el('ul', { class: 'item-list', id: 'day-execs' }, d.executionsThatDay.map(e => el('li', { class: 'item' },
+        el('div', { class: 'item-main' },
+          el('span', { class: 'time' }, `${fmtDateTime(e.started_at).slice(-5)}–${fmtDateTime(e.ended_at).slice(-5)}`),
+          el('a', { href: `#/task/${e.task_id}`, class: 'title' }, e.task_title),
+          el('span', { class: 'item-status' }, fmtMin(e.actual_minutes))),
+        e.blocker ? el('div', { class: 'blocker' }, '막힘: ', text(e.blocker)) : null,
+        e.note ? el('div', { class: 'muted' }, e.note) : null)))
+    : el('p', { class: 'empty' }, '이 날짜에 시작한 실행 기록이 없습니다.');
 
   const m = d.metrics;
   const cards = el('div', { class: 'metrics' }, METRICS.map(([k, name, desc, val]) =>
@@ -576,18 +611,19 @@ async function renderDay(day, metricKey) {
     imp.addEventListener('submit', withErrors(imp, async x => { await api('POST', `/api/plans/${p.id}/retros`, x); await render(); }));
   }
 
-  $app.replaceChildren(
-    el('div', { class: 'cal-head' },
-      el('a', { href: `#/day/${addDays(date, -1)}`, class: 'btn' }, '◀ 전날'),
-      el('h1', {}, label, date === d.today ? ' · 오늘' : ''),
-      el('a', { href: `#/day/${addDays(date, 1)}`, class: 'btn' }, '다음날 ▶'),
-      el('a', { href: `#/cal/${date.slice(0, 7)}`, class: 'btn' }, '달력으로')),
+  shell.panel.replaceChildren(
+    el('div', { class: 'panel-head' },
+      el('a', { href: `#/day/${addDays(date, -1)}`, class: 'btn icon', title: '전날', 'aria-label': '전날' }, '◀'),
+      el('h1', {}, label, date === d.today ? el('span', { class: 'today-badge' }, '오늘') : null),
+      el('a', { href: `#/day/${addDays(date, 1)}`, class: 'btn icon', title: '다음날', 'aria-label': '다음날' }, '▶'),
+      el('a', { href: `#/cal/${date.slice(0, 7)}`, class: 'btn icon close', title: '닫기', 'aria-label': '패널 닫기' }, '✕')),
     el('h2', {}, '할 일 (Plan)'), taskList, addForm,
     el('h2', {}, '실행 기록 (Do)'), execList, execForm,
     el('h2', {}, '이 날의 회고 (See)'),
     el('p', { class: 'muted' }, `이 날짜가 마감인 할 일과 그 실행 기록으로 집계합니다. 기준일(오늘, 한국): ${d.today}`),
     cards, evidence, retroForm, imp);
-  if (metricKey) document.getElementById('evidence')?.scrollIntoView({ block: 'start' });
+  setPanelOpen(true);
+  if (metricKey) document.getElementById('evidence')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 
 render();

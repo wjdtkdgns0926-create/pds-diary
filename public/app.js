@@ -616,7 +616,12 @@ function execItem(e, date) {
     li.append(f);
     f.querySelector('[name=start]').focus();
   });
-  li.append(el('div', { class: 'row-actions' }, editBtn));
+  const delBtn = el('button', { type: 'button', class: 'danger', 'data-action': 'delete-exec' }, '삭제');
+  delBtn.addEventListener('click', () => {
+    if (!confirm(`${hm(e.started_at)}–${hm(e.ended_at)} "${e.task_title}" 실행 기록을 삭제할까요?\n회고의 실제 시간에서 빠집니다. (잘못 넣은 중복 기록 정리용)`)) return;
+    busy(delBtn, async () => { await api('DELETE', `/api/executions/${e.id}`); await render(); }, '실행 기록을 삭제했어요').catch(() => {});
+  });
+  li.append(el('div', { class: 'row-actions' }, editBtn, delBtn));
   return li;
 }
 

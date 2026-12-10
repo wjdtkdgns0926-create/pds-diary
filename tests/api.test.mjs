@@ -229,3 +229,17 @@ test('실행 기록: 시작=종료 실수는 거절, 수정하면 이전 값이 
   const task = (await call('GET', `/api/tasks/${t.body.id}`)).body;
   assert.equal(task.estimated_minutes, 30);   // 계획 값은 그대로
 });
+
+test('실행 기록 삭제: 집계·목록에서 빠지고 내보내기에는 남음', { skip }, async () => {
+  const p = await call('POST', '/api/plans', { ...planBody, title: '중복 정리 계획' });
+  const t = await call('POST', `/api/plans/${p.body.id}/tasks`, { title: '구축', due_date: '2026-12-09', priority: 1, estimated_minutes: 60 });
+  const a = await call('POST', `/api/tasks/${t.body.id}/executions`, { started_at: '2026-12-09T16:00:00+09:00', ended_at: '2026-12-09T16:50:00+09:00' });
+  const b = await call('POST', `/api/tasks/${t.body.id}/executions`, { started_at: '2026-12-09T16:00:00+09:00', ended_at: '2026-12-09T16:50:00+09:00' });
+  assert.equal((await call('GET', `/api/plans/${p.body.id}/retro`)).body.metrics.actualMinutes.value, 100);
+  await call('DELETE', `/api/executions/${b.body.id}`);
+  assert.equal((await call('GET', `/api/plans/${p.body.id}/retro`)).body.metrics.actualMinutes.value, 50);
+  assert.equal((await call('GET', `/api/tasks/${t.body.id}/executions`)).body.length, 1);
+  await assert.rejects(call('PUT', `/api/executions/${b.body.id}`, { started_at: '2026-12-09T16:00:00+09:00', ended_at: '2026-12-09T16:10:00+09:00' }), e => e.status === 404);
+  const x = await call('GET', '/api/export');
+  assert.ok(x.body.data.executions.find(e => e.id === b.body.id).deleted_at);
+});

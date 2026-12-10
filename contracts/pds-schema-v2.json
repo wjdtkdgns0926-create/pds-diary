@@ -83,7 +83,8 @@
         "blocker": "text (빈 문자열이면 막힘 없음)",
         "note": "text",
         "created_at": "timestamptz",
-        "version": "integer, 수정할 때마다 +1"
+        "version": "integer, 수정할 때마다 +1",
+        "deleted_at": "timestamptz null. 잘못 넣은 기록 삭제 시 채움. 집계·목록에서 제외, 내보내기에는 남음"
       },
       "rules": "시작=종료인데 실제 시간 > 0이면 400(입력 실수 방지)"
     },

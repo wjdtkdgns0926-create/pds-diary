@@ -709,10 +709,14 @@ async function renderPlanSheet(g, applyId, month) {
   const { tasks } = await api('GET', `/api/plans/${plan.id}/tasks`);
   const done = tasks.filter(t => t.status === 'done').length;
 
+  const otherRetros = (await api('GET', '/api/retros')).filter(r => String(r.plan_id) !== String(plan.id));
   const editForm = el('form', { class: 'card', id: 'edit-plan' }, el('h3', {}, '계획 수정 (수정 전 내용은 이력에 남아요)'), planFields(plan),
+    field('반영할 개선점 (다른 계획의 회고)', el('select', { name: 'applied_retro_id' },
+      el('option', { value: '' }, '(없음)'),
+      otherRetros.map(r => el('option', { value: r.id, selected: String(r.id) === String(plan.applied_retro_id) }, `#${r.id} ${r.plan_title}: ${r.improvement}`)))),
     el('button', { class: 'primary', type: 'submit' }, '수정 저장'));
   editForm.addEventListener('submit', withErrors(editForm, async d => {
-    await api('PUT', `/api/plans/${plan.id}`, planBody(d));
+    await api('PUT', `/api/plans/${plan.id}`, planBody(d, { applied_retro_id: d.applied_retro_id || null }));
     await render();
   }, '계획을 수정했어요'));
 
@@ -721,7 +725,8 @@ async function renderPlanSheet(g, applyId, month) {
     el('span', { class: 'chip' }, `우선 ${priLabel(plan.priority)}`),
     el('span', { class: 'chip' }, `예상 ${fmtMin(plan.estimated_minutes)}`),
     el('span', { class: 'chip' }, `할 일 ${done}/${tasks.length} 완료`),
-    el('span', { class: 'chip' }, `버전 ${plan.version}`));
+    el('span', { class: 'chip' }, `버전 ${plan.version}`),
+    appliedRetro ? el('span', { class: 'chip chip-on' }, '반영한 개선점: ', text(appliedRetro.improvement)) : null);
 
   const side = el('div', { class: 'sheet-side' },
     el('section', { class: 'card' }, el('h3', {}, '성공 기준'), el('p', {}, plan.success_criteria),

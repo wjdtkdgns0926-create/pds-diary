@@ -243,3 +243,18 @@ test('실행 기록 삭제: 집계·목록에서 빠지고 내보내기에는 �
   const x = await call('GET', '/api/export');
   assert.ok(x.body.data.executions.find(e => e.id === b.body.id).deleted_at);
 });
+
+test('C33 기존 계획을 수정해 개선점 반영(이력에 남음), 자기 회고는 거절', { skip }, async () => {
+  const a = await call('POST', '/api/plans', { ...planBody, title: '이번 계획' });
+  const rt = await call('POST', `/api/plans/${a.body.id}/retros`, { improvement: '점검은 예상 시간을 3배로 잡는다' });
+  await assert.rejects(call('PUT', `/api/plans/${a.body.id}`, { ...planBody, title: '이번 계획', applied_retro_id: rt.body.id }), e => e.status === 400);
+  const n = await call('POST', '/api/plans', { ...planBody, title: '12월 공부하기', period_start: '2026-12-11', period_end: '2026-12-31' });
+  const u = await call('PUT', `/api/plans/${n.body.id}`, { ...planBody, title: '12월 공부하기', period_start: '2026-12-11', period_end: '2026-12-31', applied_retro_id: rt.body.id });
+  assert.equal(u.body.applied_retro_id, rt.body.id);
+  const g = (await call('GET', `/api/plans/${n.body.id}`)).body;
+  assert.equal(g.appliedRetro.improvement, '점검은 예상 시간을 3배로 잡는다');
+  assert.equal(g.revisions[0].snapshot.applied_retro_id, null);
+  assert.equal(g.revisions[1].snapshot.applied_retro_id, rt.body.id);
+  const keep = await call('PUT', `/api/plans/${n.body.id}`, { ...planBody, title: '12월 공부하기', period_start: '2026-12-11', period_end: '2026-12-31' });
+  assert.equal(keep.body.applied_retro_id, rt.body.id);   // 보내지 않으면 유지
+});

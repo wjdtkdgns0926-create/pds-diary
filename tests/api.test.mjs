@@ -16,7 +16,7 @@ const callQ = (path, query) => handle(db, { method: 'GET', path, query }, { toda
 before(async () => {
   if (skip) return;
   db = new pg.Pool({ connectionString: URL_ });
-  await db.query('drop table if exists day_retros, retros, executions, task_completions, tasks, plan_revisions, plans cascade');
+  await db.query('drop table if exists execution_revisions, day_retros, retros, executions, task_completions, tasks, plan_revisions, plans cascade');
 });
 after(async () => { if (db) await db.end(); });
 
@@ -163,7 +163,7 @@ test('C57 스크립트 문자열은 바꾸지 않고 그대로 저장(표시는 
 test('C36 내보내기 파일 하나에 모든 표가 들어 있다', { skip }, async () => {
   const x = await call('GET', '/api/export');
   assert.match(x.headers['Content-Disposition'], /attachment; filename="pds-diary-export-2026-12-10.json"/);
-  for (const t of ['plans', 'plan_revisions', 'tasks', 'task_completions', 'executions', 'retros', 'day_retros']) {
+  for (const t of ['plans', 'plan_revisions', 'tasks', 'task_completions', 'executions', 'execution_revisions', 'retros', 'day_retros']) {
     assert.ok(Array.isArray(x.body.data[t]), t);
   }
   assert.ok(x.body.data.executions.length >= 2);
@@ -210,4 +210,22 @@ test('계획 삭제: 시작 전 계획은 바로, 시작한 계획은 이름 확
   assert.equal(ok.body.started, true);
   const x = await call('GET', '/api/export');
   assert.ok(x.body.data.plans.find(p => p.id === started.body.id).deleted_at);
+});
+
+test('실행 기록: 시작=종료 실수는 거절, 수정하면 이전 값이 이력에 남음', { skip }, async () => {
+  const p = await call('POST', '/api/plans', { ...planBody, title: '실행 수정 계획' });
+  const t = await call('POST', `/api/plans/${p.body.id}/tasks`, { title: '리추얼', priority: 2, estimated_minutes: 30 });
+  await assert.rejects(call('POST', `/api/tasks/${t.body.id}/executions`, {
+    started_at: '2026-12-09T17:29:00+09:00', ended_at: '2026-12-09T17:29:00+09:00', actual_minutes: 30 }), e => e.status === 400);
+  const ex = await call('POST', `/api/tasks/${t.body.id}/executions`, {
+    started_at: '2026-12-09T17:29:00+09:00', ended_at: '2026-12-09T17:29:00+09:00', actual_minutes: 0 });
+  const u = await call('PUT', `/api/executions/${ex.body.id}`, {
+    started_at: '2026-12-09T17:00:00+09:00', ended_at: '2026-12-09T17:29:00+09:00', blocker: '조금 어려움', note: '' });
+  assert.equal(u.body.actual_minutes, 29);
+  assert.equal(u.body.version, 2);
+  const revs = (await call('GET', `/api/executions/${ex.body.id}/revisions`)).body;
+  assert.equal(revs.length, 1);
+  assert.equal(new Date(revs[0].snapshot.started_at).toISOString(), '2026-12-09T08:29:00.000Z');
+  const task = (await call('GET', `/api/tasks/${t.body.id}`)).body;
+  assert.equal(task.estimated_minutes, 30);   // 계획 값은 그대로
 });

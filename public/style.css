@@ -223,3 +223,9 @@ footer { margin-top: 2rem; color: var(--muted); font-size: .85rem; border-top: 1
   .layout.plan-open .cal-cell { min-height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) { .plan-sheet { transition: none; } }
+
+/* 실행 기록 시각 입력 */
+.time-help { grid-column: 1 / -1; display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.time-preview { font-variant-numeric: tabular-nums; }
+.time-preview.warn { color: var(--late); font-weight: 600; }
+.inline-edit { margin: .3rem 0 0; background: var(--bg-soft); }

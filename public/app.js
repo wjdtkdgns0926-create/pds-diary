@@ -542,6 +542,84 @@ async function renderCalendar(month, q, selectedDay, selectedPlan) {
     undated);
 }
 
+// ── 실행 기록 시각 입력: 시작 + 걸린 시간 → 종료 자동 계산 ──
+const hm = iso => fmtDateTime(iso).slice(-5);
+const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const toHM = n => { n = ((n % 1440) + 1440) % 1440; return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; };
+const nowHM = () => nowKstInput().slice(11, 16);
+
+function execTimeFields(v) {
+  return [
+    field('시작 시각', el('input', { type: 'time', name: 'start', required: true, value: v.start || '' })),
+    field('걸린 시간(분)', el('input', { type: 'number', name: 'actual_minutes', min: 0, step: 1, required: true, value: v.minutes ?? '', placeholder: '예: 30' })),
+    field('종료 시각 (자동 계산, 고쳐도 됨)', el('input', { type: 'time', name: 'end', required: true, value: v.end || '' })),
+    el('div', { class: 'time-help' },
+      el('button', { type: 'button', 'data-now': 'end' }, '방금 끝났어요 (종료 = 지금)'),
+      el('span', { class: 'muted time-preview' }, '')),
+  ];
+}
+function wireExecTimes(form, date) {
+  const st = form.querySelector('[name=start]'), en = form.querySelector('[name=end]'), mi = form.querySelector('[name=actual_minutes]');
+  const preview = form.querySelector('.time-preview');
+  const show = () => {
+    if (st.value && en.value) {
+      const diff = toMin(en.value) - toMin(st.value);
+      preview.textContent = diff > 0 ? `${st.value} → ${en.value} (${diff}분)` : (diff === 0 ? '⚠ 시작과 종료가 같아요' : '⚠ 종료가 시작보다 빨라요');
+      preview.classList.toggle('warn', diff <= 0);
+    } else preview.textContent = '';
+  };
+  const fromStartMin = () => { if (st.value && mi.value !== '') en.value = toHM(toMin(st.value) + Number(mi.value)); show(); };
+  const fromEnd = () => {
+    if (st.value && en.value) mi.value = Math.max(0, toMin(en.value) - toMin(st.value));
+    else if (en.value && mi.value !== '') st.value = toHM(toMin(en.value) - Number(mi.value));
+    show();
+  };
+  st.addEventListener('input', fromStartMin);
+  mi.addEventListener('input', fromStartMin);
+  en.addEventListener('input', fromEnd);
+  form.querySelector('[data-now=end]').addEventListener('click', () => { en.value = nowHM(); fromEnd(); });
+  form.addEventListener('submit', ev => {
+    if (st.value && en.value && toMin(en.value) <= toMin(st.value) && Number(mi.value) > 0) {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      toast('시작 시각과 종료 시각을 확인해 주세요', 'error');
+      st.focus();
+    }
+  }, true);
+  show();
+}
+function execBody(x, date) {
+  return { started_at: kstInputToIso(`${date}T${x.start}`), ended_at: kstInputToIso(`${date}T${x.end}`),
+    actual_minutes: x.actual_minutes === '' ? null : Number(x.actual_minutes), blocker: x.blocker, note: x.note };
+}
+
+function execItem(e, date) {
+  const li = el('li', { class: 'item', id: `exec-${e.id}` },
+    el('div', { class: 'item-main' },
+      el('span', { class: 'time' }, `${hm(e.started_at)}–${hm(e.ended_at)}`),
+      el('a', { href: `#/task/${e.task_id}`, class: 'title' }, e.task_title),
+      el('span', { class: 'item-status' }, fmtMin(e.actual_minutes), e.version > 1 ? ` · 수정 ${e.version - 1}회` : '')),
+    e.blocker ? el('div', { class: 'blocker' }, '막힘: ', text(e.blocker)) : null,
+    e.note ? el('div', { class: 'muted' }, e.note) : null);
+  const editBtn = el('button', { type: 'button', 'data-action': 'edit-exec' }, '수정');
+  editBtn.addEventListener('click', () => {
+    if (li.querySelector('form')) { li.querySelector('form').remove(); return; }
+    const f = el('form', { class: 'card inline-edit' }, el('h3', {}, '실행 기록 수정 (고치기 전 값은 이력에 남아요)'),
+      execTimeFields({ start: hm(e.started_at), end: hm(e.ended_at), minutes: e.actual_minutes }),
+      field('막힘 사유', el('input', { type: 'text', name: 'blocker', maxLength: 1000, value: e.blocker || '' })),
+      field('메모', el('input', { type: 'text', name: 'note', maxLength: 2000, value: e.note || '' })),
+      el('button', { class: 'primary', type: 'submit' }, '수정 저장'));
+    wireExecTimes(f, date);
+    f.addEventListener('submit', withErrors(f, async x => {
+      await api('PUT', `/api/executions/${e.id}`, execBody(x, date));
+      await render();
+    }, '실행 기록을 수정했어요'));
+    li.append(f);
+    f.querySelector('[name=start]').focus();
+  });
+  li.append(el('div', { class: 'row-actions' }, editBtn));
+  return li;
+}
+
 // ── 계획 패널 (아래에서 올라옴) ────────────────────────
 function planState(plan, today) {
   if (plan.period_start > today) return { key: 'future', label: '시작 전' };
@@ -693,27 +771,18 @@ async function renderDay(day, metricKey) {
   if (d.tasks.length) {
     execForm = el('form', { class: 'card', id: 'day-new-execution' }, el('h3', {}, '실행 기록 남기기 (한국 시간)'),
       field('할 일', el('select', { name: 'task_id', required: true }, d.tasks.map(t => el('option', { value: t.id }, t.title)))),
-      field('시작', el('input', { type: 'time', name: 'start', required: true })),
-      field('종료', el('input', { type: 'time', name: 'end', required: true })),
-      field('실제 소요 시간(분)', el('input', { type: 'number', name: 'actual_minutes', min: 0, step: 1, placeholder: '비우면 종료−시작' })),
+      execTimeFields({}),
       field('막힘 사유', el('input', { type: 'text', name: 'blocker', maxLength: 1000, placeholder: '없으면 비워 두세요' })),
       field('메모', el('input', { type: 'text', name: 'note', maxLength: 2000 })),
       el('button', { class: 'primary', type: 'submit' }, '실행 기록 저장'));
+    wireExecTimes(execForm, date);
     execForm.addEventListener('submit', withErrors(execForm, async x => {
-      await api('POST', `/api/tasks/${x.task_id}/executions`, {
-        started_at: kstInputToIso(`${date}T${x.start}`), ended_at: kstInputToIso(`${date}T${x.end}`),
-        actual_minutes: x.actual_minutes === '' ? null : Number(x.actual_minutes), blocker: x.blocker, note: x.note });
+      await api('POST', `/api/tasks/${x.task_id}/executions`, execBody(x, date));
       await render();
     }, '실행 기록을 저장했어요'));
   }
   const execList = d.executionsThatDay.length
-    ? el('ul', { class: 'item-list', id: 'day-execs' }, d.executionsThatDay.map(e => el('li', { class: 'item' },
-        el('div', { class: 'item-main' },
-          el('span', { class: 'time' }, `${fmtDateTime(e.started_at).slice(-5)}–${fmtDateTime(e.ended_at).slice(-5)}`),
-          el('a', { href: `#/task/${e.task_id}`, class: 'title' }, e.task_title),
-          el('span', { class: 'item-status' }, fmtMin(e.actual_minutes))),
-        e.blocker ? el('div', { class: 'blocker' }, '막힘: ', text(e.blocker)) : null,
-        e.note ? el('div', { class: 'muted' }, e.note) : null)))
+    ? el('ul', { class: 'item-list', id: 'day-execs' }, d.executionsThatDay.map(e => execItem(e, date)))
     : el('p', { class: 'empty' }, '이 날짜에 시작한 실행 기록이 없습니다.');
 
   const m = d.metrics;

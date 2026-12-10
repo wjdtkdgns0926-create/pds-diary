@@ -82,8 +82,10 @@
         "actual_minutes": "integer >= 0 (분, 비우면 종료−시작)",
         "blocker": "text (빈 문자열이면 막힘 없음)",
         "note": "text",
-        "created_at": "timestamptz"
-      }
+        "created_at": "timestamptz",
+        "version": "integer, 수정할 때마다 +1"
+      },
+      "rules": "시작=종료인데 실제 시간 > 0이면 400(입력 실수 방지)"
     },
     "retros": {
       "purpose": "회고(See)에서 정한 개선점과 그 시점 집계 스냅샷.",
@@ -106,6 +108,16 @@
         "created_at": "timestamptz",
         "updated_at": "timestamptz"
       }
+    },
+    "execution_revisions": {
+      "purpose": "실행 기록을 고치기 전 값",
+      "columns": {
+        "id": "bigserial PK",
+        "execution_id": "bigint → executions.id",
+        "version": "integer, (execution_id, version) unique",
+        "snapshot": "jsonb {started_at, ended_at, actual_minutes, blocker, note}",
+        "saved_at": "timestamptz"
+      }
     }
   },
   "relations": [
@@ -115,7 +127,8 @@
     "tasks 1 ─ N task_completions (활성 1건)",
     "plans 1 ─ N retros",
     "retros 1 ─ N plans (applied_retro_id: 개선점이 다음 계획에 반영)",
-    "day_retros: 날짜 기준. 그날 마감인 tasks와 그 executions로 같은 회고 계산식을 적용해 집계"
+    "day_retros: 날짜 기준. 그날 마감인 tasks와 그 executions로 같은 회고 계산식을 적용해 집계",
+    "executions 1 ─ N execution_revisions"
   ],
   "retro_formulas": {
     "planned": "삭제되지 않은 할 일 수",

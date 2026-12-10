@@ -181,6 +181,28 @@ async function render() {
 }
 window.addEventListener('hashchange', render);
 
+// 새 버전 알림: 페이지를 연 뒤 새로 배포되면, 열려 있던 화면은 예전 코드로 계속 돌기 때문에 새로고침을 권한다.
+let loadedVersion = null, lastVersionCheck = 0;
+async function checkVersion() {
+  if (Date.now() - lastVersionCheck < 60000) return;
+  lastVersionCheck = Date.now();
+  try {
+    const h = await fetch('/api/health', { cache: 'no-store' }).then(r => r.json());
+    if (!h.version) return;
+    if (!loadedVersion) { loadedVersion = h.version; return; }
+    if (h.version !== loadedVersion && !document.getElementById('update-bar')) {
+      const bar = el('div', { id: 'update-bar', class: 'update-bar', role: 'status' },
+        '새 버전이 배포됐어요. 새로고침하면 바뀐 기능을 쓸 수 있어요. ',
+        el('button', { type: 'button', class: 'primary', onclick: () => location.reload() }, '새로고침'));
+      document.body.prepend(bar);
+    }
+  } catch { /* 알림은 보조 기능이라 실패해도 무시 */ }
+}
+window.addEventListener('hashchange', checkVersion);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+setInterval(checkVersion, 120000);
+checkVersion();
+
 // ── 첫 화면: 계획 목록 + 새 계획 ───────────────────────
 async function renderHome(q) {
   const [plans, retros] = await Promise.all([api('GET', '/api/plans'), api('GET', '/api/retros')]);
@@ -398,10 +420,8 @@ async function renderTask(id) {
     el('p', {}, `상태: ${t.status === 'done' ? '완료' : '진행 중'} · 마감일 ${t.due_date || '-'} · 우선순위 ${priLabel(t.priority)} · 예상 ${fmtMin(t.estimated_minutes)} · 실제 합계 ${fmtMin(total)}`),
     el('h2', {}, `실행 기록 (${execs.length}개)`),
     execs.length
-      ? el('table', { id: 'exec-table' }, el('thead', {}, el('tr', {}, ['번호', '시작', '종료', '실제 시간', '막힘 사유', '메모'].map(h => el('th', {}, h)))),
-          el('tbody', {}, execs.map(e => el('tr', { id: `exec-${e.id}` }, el('td', {}, e.id), el('td', {}, fmtDateTime(e.started_at)),
-            el('td', {}, fmtDateTime(e.ended_at)), el('td', {}, fmtMin(e.actual_minutes)), el('td', {}, e.blocker || '-'), el('td', {}, e.note || '')))))
-      : el('p', { class: 'muted' }, '아직 실행 기록이 없습니다.'),
+      ? el('ul', { class: 'item-list', id: 'exec-table' }, execs.map(e => execItem({ ...e, task_title: t.title }, kstDate(e.started_at), true)))
+      : el('p', { class: 'empty' }, '아직 실행 기록이 없습니다.'),
     execForm, el('details', {}, el('summary', {}, '할 일 수정하기'), editForm));
 }
 
@@ -592,10 +612,11 @@ function execBody(x, date) {
     actual_minutes: x.actual_minutes === '' ? null : Number(x.actual_minutes), blocker: x.blocker, note: x.note };
 }
 
-function execItem(e, date) {
+const kstDate = iso => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(iso));
+function execItem(e, date, showDate = false) {
   const li = el('li', { class: 'item', id: `exec-${e.id}` },
     el('div', { class: 'item-main' },
-      el('span', { class: 'time' }, `${hm(e.started_at)}–${hm(e.ended_at)}`),
+      el('span', { class: 'time' }, showDate ? `${date.slice(5).replace('-', '/')} ` : '', `${hm(e.started_at)}–${hm(e.ended_at)}`),
       el('a', { href: `#/task/${e.task_id}`, class: 'title' }, e.task_title),
       el('span', { class: 'item-status' }, fmtMin(e.actual_minutes), e.version > 1 ? ` · 수정 ${e.version - 1}회` : '')),
     e.blocker ? el('div', { class: 'blocker' }, '막힘: ', text(e.blocker)) : null,

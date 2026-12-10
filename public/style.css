@@ -229,3 +229,5 @@ footer { margin-top: 2rem; color: var(--muted); font-size: .85rem; border-top: 1
 .time-preview { font-variant-numeric: tabular-nums; }
 .time-preview.warn { color: var(--late); font-weight: 600; }
 .inline-edit { margin: .3rem 0 0; background: var(--bg-soft); }
+
+.update-bar { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: center; gap: .6rem; flex-wrap: wrap; background: var(--accent-soft); border: 1px solid #54aeff; color: #0550ae; border-radius: var(--radius); padding: .5rem .8rem; margin-bottom: .8rem; font-weight: 600; }

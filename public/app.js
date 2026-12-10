@@ -737,7 +737,8 @@ async function renderPlanSheet(g, applyId, month) {
     el('section', { class: 'card' }, el('h3', {}, `수정 이력 (${revisions.length}개 버전)`),
       el('ol', { class: 'rev-list' }, revisions.map(r => el('li', {},
         el('strong', {}, r.version === 1 ? '최초' : `v${r.version}`), ` ${fmtDateTime(r.saved_at)} · `,
-        text(r.snapshot.title), ` · ${r.snapshot.period_start.slice(5)}~${r.snapshot.period_end.slice(5)} · ${fmtMin(r.snapshot.estimated_minutes)}`)))),
+        text(r.snapshot.title), ` · ${r.snapshot.period_start.slice(5)}~${r.snapshot.period_end.slice(5)} · ${fmtMin(r.snapshot.estimated_minutes)}`,
+        r.snapshot.applied_retro_id ? el('span', { class: 'chip chip-on' }, `개선점 #${r.snapshot.applied_retro_id} 반영`) : null)))),
     el('section', { class: 'card' }, el('h3', {}, '계획 삭제'),
       planDeleteBox(plan, async () => { location.hash = closeHref; })));
 

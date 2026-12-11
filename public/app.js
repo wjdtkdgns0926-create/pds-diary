@@ -60,7 +60,7 @@ function el(tag, attrs, ...children) {
     else if (k in n && k !== 'list') n[k] = v;
     else n.setAttribute(k, v === true ? '' : String(v));
   }
-  for (const c of children.flat()) {
+  for (const c of children.flat(Infinity)) {
     if (c === null || c === undefined || c === false) continue;
     n.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
@@ -77,6 +77,12 @@ async function api(method, path, body, headers = {}) {
   });
   let data = null;
   try { data = await res.json(); } catch { /* 빈 응답 */ }
+  // 로그인이 풀렸으면(로그아웃·만료·비밀번호 변경) 로그인 화면으로 보낸다.
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    me = null;
+    updateHeader();
+    if (!location.hash.startsWith('#/login')) location.hash = '#/login';
+  }
   if (!res.ok) throw new Error((data && data.error) || `요청 실패 (${res.status})`);
   return data;
 }
@@ -160,10 +166,37 @@ function parseHash() {
   return { parts: pathPart.split('/').filter(Boolean), q: new URLSearchParams(qs || '') };
 }
 
+// ── 로그인 상태 ────────────────────────────────────────
+let me = null;          // { user, session } — 서버의 /api/auth/me 응답
+function updateHeader() {
+  const nav = document.getElementById('main-nav');
+  const box = document.getElementById('user-box');
+  nav.hidden = !me;
+  box.hidden = !me;
+  if (!me) { box.replaceChildren(); return; }
+  const out = el('button', { type: 'button', id: 'logout-btn' }, '로그아웃');
+  out.addEventListener('click', () => busy(out, logout).catch(() => {}));
+  box.replaceChildren(el('a', { href: '#/account', class: 'chip', id: 'whoami' }, `👤 ${me.user.username}`), out);
+}
+async function logout() {
+  await api('POST', '/api/auth/logout', {});
+  me = null;
+  updateHeader();
+  location.hash = '#/login';
+}
+
 async function render() {
   const { parts, q } = parseHash();
+  if (!me) {
+    try { me = await api('GET', '/api/auth/me'); } catch { me = null; }
+    updateHeader();
+  }
+  if (!me) { renderLogin(parts[1] === 'signup'); return; }
+  if (parts[0] === 'login') { location.hash = '#/'; return; }
   try {
-    if (parts[0] === 'plan' && parts[1]) await renderPlan(parts[1], q);
+    if (parts[0] === 'observe') await renderObserve();
+    else if (parts[0] === 'account') await renderAccount();
+    else if (parts[0] === 'plan' && parts[1]) await renderPlan(parts[1], q);
     else if (parts[0] === 'retro' && parts[1]) await renderRetro(parts[1], parts[2]);
     else if (parts[0] === 'task' && parts[1]) await renderTask(parts[1]);
     else if (parts[0] === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(parts[1] || '')) { await renderCalendar(parts[1].slice(0, 7), q, parts[1]); setSheetOpen(false); await renderDay(parts[1], parts[2]); }
@@ -790,7 +823,9 @@ async function renderDay(day, metricKey) {
       field('우선순위', priSelect('priority', 2)),
       field('태그 (쉼표로 구분)', el('input', { type: 'text', name: 'tags' })),
       field('예상 시간(분)', el('input', { type: 'number', name: 'estimated_minutes', required: true, min: 0, step: 1 })),
+      el('p', { class: 'muted hint', id: 'last-actual-hint' }, '할 일 이름을 적으면, 같은 이름 할 일의 지난번 실제 시간을 여기 보여 줍니다.'),
       el('button', { class: 'primary', type: 'submit' }, '할 일 저장'));
+    wireLastActual(addForm);
     addForm.addEventListener('submit', withErrors(addForm, async x => {
       await api('POST', `/api/plans/${x.plan_id}/tasks`, taskBody({ ...x, due_date: date }));
       await render();
@@ -862,6 +897,211 @@ async function renderDay(day, metricKey) {
     cards, evidence, retroForm, imp);
   setPanelOpen(true);
   if (metricKey) document.getElementById('evidence')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+// ── 로그인 · 회원가입 ─────────────────────────────────
+function renderLogin(signupFirst) {
+  const loginForm = el('form', { class: 'card auth-card', id: 'login-form' }, el('h3', {}, '로그인'),
+    field('아이디', el('input', { type: 'text', name: 'username', required: true, autocomplete: 'username', autocapitalize: 'none', spellcheck: false })),
+    field('비밀번호', el('input', { type: 'password', name: 'password', required: true, autocomplete: 'current-password' })),
+    el('button', { class: 'primary', type: 'submit' }, '로그인'));
+  loginForm.addEventListener('submit', withErrors(loginForm, async x => {
+    await api('POST', '/api/auth/login', { username: x.username, password: x.password });
+    me = await api('GET', '/api/auth/me');
+    updateHeader();
+    location.hash = '#/';
+  }, '로그인했어요'));
+
+  const signupForm = el('form', { class: 'card auth-card', id: 'signup-form' }, el('h3', {}, '회원가입'),
+    field('아이디 (영문 소문자·숫자·밑줄 3~30자)', el('input', { type: 'text', name: 'username', required: true, minLength: 3, maxLength: 30, pattern: '[A-Za-z0-9_]{3,30}', autocomplete: 'username', autocapitalize: 'none', spellcheck: false })),
+    field('비밀번호 (8자 이상)', el('input', { type: 'password', name: 'password', required: true, minLength: 8, maxLength: 64, autocomplete: 'new-password' })),
+    field('비밀번호 확인', el('input', { type: 'password', name: 'password2', required: true, minLength: 8, maxLength: 64, autocomplete: 'new-password' })),
+    el('button', { class: 'primary', type: 'submit' }, '가입하고 시작하기'));
+  signupForm.addEventListener('submit', withErrors(signupForm, async x => {
+    if (x.password !== x.password2) throw new Error('비밀번호 확인이 같지 않습니다');
+    await api('POST', '/api/auth/signup', { username: x.username, password: x.password });
+    me = await api('GET', '/api/auth/me');
+    updateHeader();
+    location.hash = '#/';
+  }, '가입했어요'));
+
+  $app.replaceChildren(
+    el('section', { class: 'login-page' },
+      el('h1', {}, '로그인'),
+      el('p', { class: 'notice', id: 'login-notice' }, '로그인한 사람만 자기 기록을 볼 수 있습니다. 다른 사람의 기록은 보이지 않습니다'),
+      el('div', { class: 'auth-grid' }, signupFirst ? [signupForm, loginForm] : [loginForm, signupForm]),
+      el('p', { class: 'muted' }, '비밀번호는 서버에 그대로 저장하지 않고 되돌릴 수 없는 값(bcrypt)으로 바꿔 저장합니다. 로그인은 7일 동안 유지됩니다.')));
+  loginForm.querySelector('input[name=username]').focus();
+}
+
+// ── 내 계정 ────────────────────────────────────────────
+async function renderAccount() {
+  me = await api('GET', '/api/auth/me');
+  const s = me.session;
+  const pwForm = el('form', { class: 'card', id: 'password-form' }, el('h3', {}, '비밀번호 바꾸기'),
+    field('지금 비밀번호', el('input', { type: 'password', name: 'current_password', required: true, autocomplete: 'current-password' })),
+    field('새 비밀번호 (8자 이상)', el('input', { type: 'password', name: 'new_password', required: true, minLength: 8, maxLength: 64, autocomplete: 'new-password' })),
+    field('새 비밀번호 확인', el('input', { type: 'password', name: 'new_password2', required: true, minLength: 8, maxLength: 64, autocomplete: 'new-password' })),
+    el('p', { class: 'muted' }, '바꾸면 다른 기기·브라우저의 로그인은 모두 풀리고, 이 브라우저만 새로 로그인된 상태로 남습니다.'),
+    el('button', { class: 'primary', type: 'submit' }, '비밀번호 바꾸기'));
+  pwForm.addEventListener('submit', withErrors(pwForm, async x => {
+    if (x.new_password !== x.new_password2) throw new Error('새 비밀번호 확인이 같지 않습니다');
+    const r = await api('POST', '/api/auth/password', { current_password: x.current_password, new_password: x.new_password });
+    toast(`다른 로그인 ${Math.max(0, r.revokedSessions - 1)}개를 끊었어요`);
+    await render();
+  }, '비밀번호를 바꿨어요'));
+
+  const delForm = el('form', { class: 'card danger-card', id: 'delete-account-form' }, el('h3', {}, '계정 삭제'),
+    el('p', {}, '계정을 지우면 이 계정의 계획·할 일·실행 기록·회고·5일 관찰 기록이 ', el('strong', {}, '모두 지워지고 되살릴 수 없습니다'), '. 필요하면 먼저 ',
+      el('a', { href: '/api/export', download: true }, '내 데이터 전체 내보내기'), '로 파일을 받아 두세요.'),
+    field('확인을 위해 아이디를 그대로 입력', el('input', { type: 'text', name: 'confirm_username', required: true, autocomplete: 'off', autocapitalize: 'none' })),
+    field('비밀번호', el('input', { type: 'password', name: 'password', required: true, autocomplete: 'current-password' })),
+    el('button', { class: 'danger', type: 'submit' }, '계정과 내 자료 모두 지우기'));
+  delForm.addEventListener('submit', withErrors(delForm, async x => {
+    await api('POST', '/api/account/delete', x);
+    me = null;
+    updateHeader();
+    location.hash = '#/login';
+  }, '계정과 자료를 모두 지웠어요'));
+
+  $app.replaceChildren(
+    el('h1', {}, '내 계정'),
+    el('section', { class: 'card' },
+      el('dl', { class: 'facts' },
+        el('dt', {}, '아이디'), el('dd', {}, me.user.username),
+        el('dt', {}, '이번 로그인 시작'), el('dd', {}, fmtDateTime(s.created_at)),
+        el('dt', {}, '로그인 만료'), el('dd', {}, `${fmtDateTime(s.expires_at)} (로그인한 때부터 ${s.valid_days}일, 연장 없음)`))),
+    el('p', {}, el('a', { href: '/api/export', download: true, class: 'btn' }, '내 데이터 전체 내보내기 (JSON 파일 하나)')),
+    pwForm, delForm);
+}
+
+// ── 5일 관찰 ───────────────────────────────────────────
+const STATUS = { ok: '정상', missing: '결측(값 없음)', outlier: '이상값(평균에서 뺌)' };
+const PHASE = { before: '규칙 변경 전', after: '규칙 변경 후' };
+
+async function renderObserve() {
+  const o = await api('GET', '/api/observation');
+  const D = o.defaults;
+  if (!o.observation) {
+    const fixed = [['지표', D.metric_name], ['단위', D.unit], ['계산 규칙', D.calc_rule], ['결측값', D.missing_rule], ['중복값', D.duplicate_rule],
+      ['이상값', D.outlier_rule], ['반올림', D.rounding_rule], ['주 시작 요일', D.week_start]];
+    const form = el('form', { class: 'card', id: 'observe-setup' }, el('h3', {}, '1일차: 관찰 설정 (한 번만 저장할 수 있어요)'),
+      field('답하려는 질문 한 문장', el('textarea', { name: 'question', required: true, maxLength: 300, value: D.question })),
+      field('지금 쓰는 계획 규칙 (2일차까지 이대로)', el('textarea', { name: 'plan_rule', required: true, maxLength: 300, value: D.plan_rule })),
+      el('dl', { class: 'facts wide' }, fixed.map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', required: true, name: 'agree' }), el('span', {}, '저장하면 질문·지표·단위·계산 규칙을 바꿀 수 없다는 것을 확인했어요')),
+      el('button', { class: 'primary', type: 'submit' }, '관찰 설정 저장'));
+    form.addEventListener('submit', withErrors(form, async x => {
+      await api('POST', '/api/observation', { question: x.question, plan_rule: x.plan_rule });
+      await render();
+    }, '관찰 설정을 저장했어요'));
+    $app.replaceChildren(el('h1', {}, '5일 관찰'),
+      el('p', {}, '서로 다른 날짜 5일 동안 다이어리를 쓰면서 지표 하나를 기록합니다. 2일차 기록 뒤, 3일차 기록 앞에 계획 규칙을 한 번만 바꾸고 전후를 비교합니다.'),
+      form);
+    return;
+  }
+
+  const ob = o.observation;
+  const rc = o.ruleChange;
+  const recs = o.records;
+  const n = recs.length;
+  const nextStep = n >= o.limits.maxDays ? '5일 기록을 모두 남겼어요. 아래 비교를 확인하세요.'
+    : (n === o.limits.ruleChangeAfterDays && !rc) ? '2일차까지 기록했어요. 3일차 기록 전에 아래에서 계획 규칙을 바꾸세요.'
+    : `다음은 ${n + 1}일차 기록입니다. 그날 할 일과 실행 기록을 다 넣은 뒤 저장하세요.`;
+
+  const settings = el('section', { class: 'card', id: 'observe-settings' }, el('h3', {}, `1일차에 정한 것 (${fmtDateTime(ob.created_at)} 저장, 바꿀 수 없음)`),
+    el('dl', { class: 'facts wide' },
+      [['질문', ob.question], ['지표', ob.metric_name], ['단위', ob.unit], ['계산 규칙', ob.calc_rule], ['처음 계획 규칙', ob.plan_rule],
+       ['결측값', ob.missing_rule], ['중복값', ob.duplicate_rule], ['이상값', ob.outlier_rule], ['반올림', ob.rounding_rule], ['주 시작 요일', ob.week_start]]
+        .map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])));
+
+  const ruleRow = rc ? el('tr', { class: 'rule-row', id: 'rule-change-row' }, el('td', { colSpan: 9 },
+    el('strong', {}, `계획 규칙 변경 · ${fmtDateTime(rc.changed_at)}`), el('br'),
+    '이전: ', text(rc.old_rule), el('br'), '이후: ', text(rc.new_rule), el('br'), '이유: ', text(rc.reason))) : null;
+  const rows = [];
+  recs.forEach((r, i) => {
+    if (rc && r.phase === 'after' && (i === 0 || recs[i - 1].phase === 'before')) rows.push(ruleRow);
+    rows.push(el('tr', { class: r.status !== 'ok' ? 'excluded-row' : '' },
+      el('td', {}, `${i + 1}일차`),
+      el('td', {}, el('a', { href: `#/day/${r.record_date}` }, `${r.record_date} (${WD[weekday(r.record_date)]})`)),
+      el('td', {}, `${r.week} 주`),
+      el('td', {}, PHASE[r.phase]),
+      el('td', { class: 'num-cell' }, `${r.actual_minutes}`),
+      el('td', { class: 'num-cell' }, `${r.estimated_minutes}`),
+      el('td', { class: 'num-cell strong' }, r.value === null ? '—' : `${r.value}%`),
+      el('td', {}, STATUS[r.status]),
+      el('td', { class: 'muted' }, `할 일 #${r.task_ids.join(', #') || '없음'} / 실행 #${r.execution_ids.join(', #') || '없음'}`,
+        el('br'), `저장 ${r.version}회 · ${fmtDateTime(r.updated_at)}`)));
+  });
+  if (rc && !recs.some(r => r.phase === 'after')) rows.push(ruleRow);
+  const table = n ? el('table', { id: 'observe-records' },
+    el('thead', {}, el('tr', {}, ['일차', '날짜 (한국)', '주 (월요일 시작)', '구간', '실제 합(분)', '예상 합(분)', '값', '상태', '근거'].map(h => el('th', {}, h)))),
+    el('tbody', {}, rows)) : el('p', { class: 'empty' }, '아직 기록이 없습니다.');
+
+  const pv = o.preview;
+  const saveForm = n < o.limits.maxDays || recs.some(r => r.record_date === o.today) ? el('form', { class: 'card', id: 'observe-save' },
+    el('h3', {}, '오늘 기록 남기기'),
+    el('p', { class: 'muted' }, `오늘(${o.today}) 다이어리 기록으로 계산한 값: `,
+      el('strong', {}, pv.valueTenths === null ? '결측(조건에 맞는 할 일 없음)' : `${pv.value}% = 실제 ${pv.actual}분 ÷ 예상 ${pv.estimated}분 × 100`),
+      pv.status === 'outlier' ? ' — 이상값 범위' : ''),
+    field('날짜 (오늘 또는 지난 날짜)', el('input', { type: 'date', name: 'date', value: o.today, max: o.today, required: true })),
+    field('메모 (선택)', el('input', { type: 'text', name: 'note', maxLength: 500 })),
+    el('p', { class: 'muted' }, '값은 직접 넣지 않고, 그 날짜의 할 일·실행 기록으로 서버가 계산합니다. 같은 날짜를 다시 저장하면 그 줄을 다시 계산합니다(이전 값은 이력에 남음).'),
+    el('button', { class: 'primary', type: 'submit' }, '이 날짜 기록 저장')) : null;
+  if (saveForm) saveForm.addEventListener('submit', withErrors(saveForm, async x => {
+    await api('POST', '/api/observation/records', { date: x.date, note: x.note });
+    await render();
+  }, '관찰 기록을 저장했어요'));
+
+  let ruleForm = null;
+  if (!rc && n === o.limits.ruleChangeAfterDays) {
+    ruleForm = el('form', { class: 'card', id: 'observe-rule-change' }, el('h3', {}, '계획 규칙 바꾸기 (한 번만, 3일차 기록 전)'),
+      el('p', {}, '지금 규칙: ', text(ob.plan_rule)),
+      field('바뀐 계획 규칙', el('textarea', { name: 'new_rule', required: true, maxLength: 300, value: D.new_rule })),
+      field('바꾸는 이유', el('textarea', { name: 'reason', required: true, maxLength: 500, placeholder: '1·2일차 기록에서 본 것을 바탕으로 적어 주세요' })),
+      el('button', { class: 'primary', type: 'submit' }, '규칙 바꾸기 저장'));
+    ruleForm.addEventListener('submit', withErrors(ruleForm, async x => {
+      await api('POST', '/api/observation/rule-change', { new_rule: x.new_rule, reason: x.reason });
+      await render();
+    }, '계획 규칙을 바꿨어요'));
+  }
+
+  const S = o.summary;
+  const sumRow = (name, p) => el('tr', {},
+    el('td', {}, name), el('td', { class: 'num-cell' }, `${p.days}일`), el('td', { class: 'num-cell' }, `${p.counted}일 (뺀 날 ${p.excluded}일)`),
+    el('td', { class: 'num-cell' }, p.sum ? `${p.sum}%` : '—'), el('td', { class: 'num-cell strong' }, p.avg ? `${p.avg}%` : '—'),
+    el('td', { class: 'muted' }, p.handCalc), el('td', { class: 'num-cell' }, `${p.actualMinutes} / ${p.estimatedMinutes}`));
+  const compare = el('section', { class: 'card', id: 'observe-compare' }, el('h3', {}, '규칙 변경 전후 비교 (같은 지표·같은 단위·같은 계산 규칙)'),
+    el('table', {},
+      el('thead', {}, el('tr', {}, ['구간', '기록', '평균에 넣은 날', '값 합계', '평균', '손 계산', '실제/예상 합(분)'].map(h => el('th', {}, h)))),
+      el('tbody', {}, sumRow('규칙 변경 전 (1~2일차)', S.before), sumRow('규칙 변경 후 (3~5일차)', S.after))),
+    el('p', {}, '평균 변화(후 − 전): ', el('strong', {}, S.diff ? `${S.diff}%p` : '아직 비교할 수 없음'),
+      S.beforeGap && S.afterGap ? ` · 100%와의 거리: 전 ${S.beforeGap}%p → 후 ${S.afterGap}%p (작을수록 예상이 실제에 가까움)` : ''));
+
+  $app.replaceChildren(el('h1', {}, '5일 관찰'),
+    el('p', { class: 'progress-line' }, el('strong', {}, `${n} / ${o.limits.maxDays}일 기록`), ' · ', nextStep),
+    settings, el('h2', {}, '날짜별 기록'), table, saveForm, ruleForm, el('h2', {}, '비교'), compare);
+}
+
+// 바뀐 규칙: "같은 종류 할 일의 지난번 실제 시간을 보고 예상 시간을 적는다" → 이름을 적으면 지난번 실제 시간을 보여 준다.
+function wireLastActual(form) {
+  const input = form.querySelector('input[name=title]');
+  const hint = form.querySelector('#last-actual-hint');
+  if (!input || !hint) return;
+  let timer;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const title = input.value.trim();
+      if (!title) { hint.textContent = '할 일 이름을 적으면, 같은 이름 할 일의 지난번 실제 시간을 여기 보여 줍니다.'; return; }
+      try {
+        const { last } = await api('GET', `/api/tasks/last-actual?title=${encodeURIComponent(title)}`);
+        hint.textContent = last
+          ? `지난번 "${last.title}" (${last.due_date || '마감일 없음'}): 예상 ${last.estimated_minutes}분 → 실제 ${last.actual_minutes}분`
+          : '같은 이름으로 실행 기록이 남은 할 일이 아직 없습니다.';
+      } catch { /* 참고용이라 실패해도 무시 */ }
+    }, 300);
+  });
 }
 
 render();

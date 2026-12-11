@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 /* ── 공통 디자인 값: 달력과 입력 양식이 같은 테두리·모서리·색을 쓴다 ── */
 :root {
   --line: #d0d7de;
@@ -231,3 +232,22 @@ footer { margin-top: 2rem; color: var(--muted); font-size: .85rem; border-top: 1
 .inline-edit { margin: .3rem 0 0; background: var(--bg-soft); }
 
 .update-bar { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: center; gap: .6rem; flex-wrap: wrap; background: var(--accent-soft); border: 1px solid #54aeff; color: #0550ae; border-radius: var(--radius); padding: .5rem .8rem; margin-bottom: .8rem; font-weight: 600; }
+
+/* ── 과제 7: 로그인·계정·5일 관찰 ── */
+.user-box { display: flex; align-items: center; gap: .5rem; }
+.login-page { max-width: 860px; margin: 1rem auto; }
+.auth-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+form.auth-card { grid-template-columns: 1fr; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; margin: 0; font-size: .92rem; }
+dl.facts dt { color: var(--muted); font-weight: 600; }
+dl.facts dd { margin: 0; }
+form.card > dl.facts, form.card > label.check, form.card > p.hint { grid-column: 1 / -1; }
+label.check { flex-direction: row; align-items: center; gap: .5rem; }
+label.check input { width: auto; }
+.danger-card { border-color: #ffb8b8 !important; }
+.num-cell { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.strong { font-weight: 700; }
+.excluded-row td { color: var(--muted); background: var(--bg-soft); }
+.rule-row td { background: #fff8e1; border-left: 4px solid var(--warn); }
+.progress-line { background: var(--bg-soft); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .9rem; }
+#observe-records, #observe-compare table { margin: .5rem 0; }

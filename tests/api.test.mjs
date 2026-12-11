@@ -1,22 +1,29 @@
 // 실제 Postgres에 붙여 API 동작을 확인한다. TEST_DATABASE_URL이 없으면 건너뛴다.
 // 예: TEST_DATABASE_URL=postgres://pds:pds@localhost/pds_test npm test
+// 과제 6의 다이어리 검사들은 계정 A로 로그인한 상태에서 그대로 돌린다.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import '../lib/db.js';
 import { handle } from '../lib/app.js';
+import { TABLES } from './tables.mjs';
 
 const URL_ = process.env.TEST_DATABASE_URL;
 const skip = !URL_ && 'TEST_DATABASE_URL 없음';
 let db;
 const today = '2026-12-10';
-const call = (method, path, body, headers) => handle(db, { method, path, body, headers, query: {} }, { today });
-const callQ = (path, query) => handle(db, { method: 'GET', path, query }, { today });
+let cookieA;
+const jsonHeaders = (cookie, extra = {}) => ({ 'content-type': 'application/json', host: 'localhost', ...(cookie ? { cookie } : {}), ...extra });
+const call = (method, path, body, headers) => handle(db, { method, path, body, headers: jsonHeaders(cookieA, headers), query: {} }, { today, secure: false });
+const callQ = (path, query) => handle(db, { method: 'GET', path, query, headers: jsonHeaders(cookieA) }, { today, secure: false });
+const cookieOf = res => res.headers['Set-Cookie'].split(';')[0];
 
 before(async () => {
   if (skip) return;
   db = new pg.Pool({ connectionString: URL_ });
-  await db.query('drop table if exists execution_revisions, day_retros, retros, executions, task_completions, tasks, plan_revisions, plans cascade');
+  await db.query(`drop table if exists ${TABLES} cascade`);
+  const s = await handle(db, { method: 'POST', path: '/api/auth/signup', body: { username: 'diary_a', password: 'test-pass-a1' }, headers: jsonHeaders() }, { today, secure: false });
+  cookieA = cookieOf(s);
 });
 after(async () => { if (db) await db.end(); });
 
